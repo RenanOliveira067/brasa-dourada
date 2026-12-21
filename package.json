@@ -1,0 +1,1 @@
+{"name":"brasa-dourada","private":true,"type":"module","scripts":{"start":"node local.mjs","build":"node build.mjs"}}
