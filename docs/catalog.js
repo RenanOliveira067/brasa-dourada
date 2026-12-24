@@ -127,11 +127,38 @@ export function optionsFor(product) {
 
 
 export const deliveryFee = 600;
-export const money = cents => (cents/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const currency = new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'});
+export const money = cents => currency.format(cents/100);
 export const getProduct = id => products.find(p=>p.id===id);
 
-export function unitPrice(line,catalog=products){
-  return catalog.find(p=>p.id===line.id).price + line.extras.reduce((sum,id)=>sum+extras[id].price,0);
+export function unitPrice(line,catalog=products,prices=extras){
+  return catalog.find(p=>p.id===line.id).price + line.extras.reduce((sum,id)=>sum+prices[id].price,0);
 }
-export const subtotal = (lines,catalog=products) => lines.reduce((sum,line)=>sum+unitPrice(line,catalog)*line.qty,0);
+export const subtotal = (lines,catalog=products,prices=extras) => lines.reduce((sum,line)=>sum+unitPrice(line,catalog,prices)*line.qty,0);
 
+
+export const groups=[
+  ...categories.slice(1).map(([key,name,icon])=>[key,[name],icon]),
+  ['signature',['Autorais','Da casa'],'flame'],['limited',['Edição limitada','Especiais'],'gift'],
+  ['light',['Leves','Seleção verde'],'burger']
+];
+export const labels=['','da Casa','Especial','Supremo','na Brasa','Artesanal'];
+export const pantry={...extras,pickles:{name:'Picles',price:300},lettuce:{name:'Alface',price:200},
+  tomato:{name:'Tomate',price:200},mayo:{name:'Maionese',price:200},barbecue:{name:'Barbecue',price:300}};
+export const source=p=>getProduct(p.id.split('--')[0]);
+export const productName=(base,label)=>[base.name,labels[label]].filter(Boolean).join(' ');
+export function recipe(base){
+  return base.contents||(/^(burger|dog)$/.test(base.category)?
+    base.description.replace(/\.$/,'').split(/, | e /):[base.description]);
+}
+export function ingredients(base){
+  return [...new Set([...recipe(base),...Object.values(pantry).map(e=>e.name.toLowerCase())])];
+}
+export const describe=p=>p.parts?p.parts.join(' · '):p.description;
+export const choices=(p,prices)=> (p.choices||optionsFor(source(p))).filter(k=>prices[k]&&prices[k].active!==false);
+export const sellable=(s,p)=>p.available&&s.groups.some(g=>g[0]===p.category&&g[3]);
+export const defaultGroups=()=>categories.slice(1).map(c=>[...c,true]);
+
+export function discountLabel(p){
+  return p.shipping?'Entrega grátis':p.combo?p.combo+'% em combos':p.percent?p.percent+'% nos produtos':money(p.amount)+' de desconto';
+}

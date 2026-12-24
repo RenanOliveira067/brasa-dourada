@@ -1,4 +1,4 @@
-import {products,extras,getProduct,optionsFor,unitPrice,deliveryFee} from '../catalog.js';
+import {defaultGroups,groups,labels,source,productName,ingredients,choices,sellable,pantry,products,extras,getProduct,optionsFor,unitPrice,deliveryFee} from '../catalog.js';
 
 export const namespace='brasa-dourada-demo-v1';
 export const profiles=['Proprietário','Atendente','Cozinha','Entregador'];
@@ -8,6 +8,9 @@ const numbered=(n,label)=>Array.from({length:n},(_,i)=>label+' '+String(i+1).pad
 export const customers=numbered(40,'Cliente fictício');
 export const addresses=numbered(6,'Vila Imaginária · Quadra fictícia');
 export const drivers=numbered(3,'Entregador fictício');
+export const staff=['Atendente 01','Atendente 02','Cozinha 01','Cozinha 02',...drivers];
+export const shifts=['Abertura','Fechamento','Integral','Folga'];
+const roster=()=>staff.map((_,i)=>i%3);
 export const coupons=[
   {code:'BRASA10',percent:10},{code:'BOASVINDAS',amount:1000},
   {code:'FRETEGRATIS',shipping:true},{code:'COMBO15',combo:15}
@@ -34,14 +37,14 @@ export class DemoError extends Error {}
 export function requireDemo(ok,message='Dados inválidos. Revise as opções da demonstração.'){
   if(!ok)throw new DemoError(message);
 }
-export function line(input){
-  const p=getProduct(input?.id);
-  requireDemo(p&&integer(input.qty,20,1)&&unique(input.extras,optionsFor(p))&&unique(input.notes,observations));
+export function line(input,catalog=products,prices=null){
+  const p=catalog.find(x=>x.id===input?.id);
+  requireDemo(p&&integer(input.qty,20,1)&&unique(input.extras,prices?choices(p,prices):catalog===products?optionsFor(p):Object.keys(pantry))&&unique(input.notes,observations));
   return {id:p.id,qty:input.qty,extras:[...input.extras].sort(),notes:[...input.notes].sort()};
 }
-export function cartLines(items){
+export function cartLines(items,catalog=products,prices=null){
   requireDemo(list(items,40));
-  return items.map(line);
+  return items.map(l=>line(l,catalog,prices));
 }
 export function nextStatuses(status,mode){
   const finalStep=mode==='delivery'?5:4;
@@ -52,36 +55,59 @@ export function transition(order,status,at=Date.now(),driver=null){
   requireDemo(nextStatuses(order.status,order.mode).includes(status)&&integer(at,Date.now()+60000,order.history.at(-1).at),
     'Esta mudança de etapa não está disponível. Atualize o pedido.');
   if(status===statuses[5]){
-    requireDemo(drivers.includes(driver));
+    requireDemo(drivers.includes(driver)&&(!order.driver||order.driver===driver));
     order.driver=driver;
   }
   order.status=status;
   order.history.push({status,at});
 }
-function breakdown(lines,fee,code){
+
+export const codes=[...coupons.map(c=>c.code),'CHAMA','DOURADA','FESTA','CLUBE','NABRASA','DUPLA','DOMINGO','DELIVERY'];
+function validPromo(p){
+  if(coupons.some(c=>same(p,c)))return true;
+  const kind=['percent','combo','shipping','amount'].find(k=>Object.hasOwn(p,k));
+  fields(p,'code active min start end '+kind);
+  return codes.includes(p.code)&&typeof p.active==='boolean'&&integer(p.min,1000000)&&
+    integer(p.start,4102444800000)&&integer(p.end,4102444800000,p.start+1)&&
+    (kind==='shipping'?p[kind]===true:integer(p[kind],kind==='amount'?100000:100,1));
+}
+export const eligiblePromo=(p,gross,now)=>p.active!==false&&gross>=(p.min||0)&&(!p.end||now>=p.start&&now<p.end);
+export function breakdown(lines,fee,code,promo=coupons.find(c=>c.code===code)){
   const gross=lines.reduce((sum,l)=>sum+l.unit*l.qty,0);
-  const promo=coupons.find(c=>c.code===code);
   requireDemo(code===null||promo);
-  const eligible=lines.reduce((sum,l)=>sum+(getProduct(l.id).category==='combo'?l.unit*l.qty:0),0);
+  const eligible=lines.reduce((sum,l)=>sum+((l.group||source(l).category)==='combo'?l.unit*l.qty:0),0);
   const discount=promo?.shipping?fee:promo?.amount?Math.min(gross,promo.amount):
     Math.round((promo?.combo?eligible*promo.combo:gross*(promo?.percent||0))/100);
   return {gross,discount,fee,total:gross+fee-discount};
+}
+export function quote(s,items,delivery,code,now=Date.now()){
+  const lines=items.map(l=>({...l,group:s.products.find(p=>p.id===l.id).category,unit:unitPrice(l,s.products,s.extras)}));
+  const promo=s.coupons.find(c=>c.code===code);
+  const result=breakdown(lines,delivery?s.settings.fee:0,code,promo);
+  requireDemo(!code||eligiblePromo(promo,result.gross,now)&&result.discount>0,'Esse cupom não se aplica a este pedido.');
+  return result;
 }
 export function makeOrder(state,details,items,created=Date.now(),seed=false,code=null){
   const {customer,mode,address,payment}=details;
   requireDemo(customers.includes(customer)&&payments.includes(payment)&&['delivery','pickup'].includes(mode));
   requireDemo(mode==='pickup'?address===null:addresses.includes(address));
   requireDemo(state.orders.length<limit,'Limite de pedidos atingido. Restaure a demonstração para recomeçar.');
-  const lines=cartLines(items).map(item=>{
+  const lines=cartLines(items,state.products,state.extras).map(item=>{
     const product=state.products.find(p=>p.id===item.id);
-    requireDemo(product?.available,'Há um produto indisponível. Remova-o da sacola.');
-    return {...item,name:product.name,price:product.price,unit:unitPrice(item,state.products),
-      options:item.extras.map(k=>({name:extras[k].name,price:extras[k].price}))};
+    requireDemo(product&&sellable(state,product),'Há um produto indisponível. Remova-o da sacola.');
+    return {...item,name:product.name,price:product.price,parts:product.parts||null,group:product.category,unit:unitPrice(item,state.products,state.extras),
+      options:item.extras.map(k=>({name:state.extras[k].name,price:state.extras[k].price}))};
   });
   requireDemo(lines.length);
   const fee=mode==='delivery'?state.settings.fee:0;
+  let promotion;
+  if(!seed&&details.code){
+    code=details.code;
+    quote(state,items,mode==='delivery',code,created);
+    promotion=structuredClone(state.coupons.find(p=>p.code===code));
+  }
   const order={id:id(),number:1001+state.orders.length,seed,customer,address,mode,payment,simulated:true,
-    created,lines,code,...breakdown(lines,fee,code),driver:null,status:statuses[0],history:[{status:statuses[0],at:created}]};
+    created,lines,code,...(promotion?{promotion}:{}),...breakdown(lines,fee,code,promotion),driver:null,status:statuses[0],history:[{status:statuses[0],at:created}]};
   state.orders.push(order);
   return order;
 }
@@ -102,8 +128,8 @@ export function indicators(state,now=Date.now()){
 }
 export function initial(now=Date.now()){
   const state={version:1,epoch:id(),revision:0,created:now,cart:[],cartId:id(),orders:[],
-    products:products.map(p=>({...p,available:true})),extras,customers,addresses,drivers,coupons,
-    settings:{fee:deliveryFee,opens:18,closes:23},finance:[]};
+    products:products.map(p=>({...p,available:true})),groups:defaultGroups(),extras:structuredClone(extras),customers,addresses,drivers,coupons:structuredClone(coupons),
+    settings:{fee:deliveryFee,opens:18,closes:23,eta:30,team:roster()},finance:[]};
   for(let i=0;i<158;i++){
     const active=i>=150;
     const stage=active?[0,0,1,2,2,3,4,5][i-150]:i%23===0?7:i%17===0?8:6;
@@ -126,20 +152,22 @@ export function initial(now=Date.now()){
 }
 
 // As descrições, opções e códigos que podem chegar à loja são de listas locais conhecidas.
-function verifyOrder(o,i){
-  fields(o,'id number seed customer address mode payment simulated created lines code gross discount fee total driver status history');
+function verifyOrder(o,i,catalog){
+  fields(o,'id number seed customer address mode payment simulated created lines code gross discount fee total driver status history'+(Object.hasOwn(o,'promotion')?' promotion':''));
   requireDemo(validId(o.id)&&o.number===1001+i&&o.seed===(i<158)&&o.simulated===true&&
     integer(o.created,Date.now()+60000,1)&&customers.includes(o.customer)&&payments.includes(o.payment)&&
     (o.mode==='delivery'?addresses.includes(o.address):o.mode==='pickup'&&o.address===null)&&
     integer(o.fee,100000)&&(o.mode==='delivery'||!o.fee)&&list(o.lines,40)&&o.lines.length>0);
   for(const l of o.lines){
-    fields(l,'id qty extras notes name price unit options');
-    const item=line(l);
-    requireDemo(integer(l.price,1000000,1)&&l.name===getProduct(item.id).name&&list(l.options,16)&&
-      l.options.length===item.extras.length&&l.options.every((opt,k)=>opt.name===extras[item.extras[k]].name&&integer(opt.price,100000))&&
+    fields(l,'id qty extras notes name price unit options'+(Object.hasOwn(l,'group')?' parts group':''));
+    if(Object.hasOwn(l,'group'))requireDemo(groups.some(g=>g[0]===l.group)&&(l.parts===null||validParts(l.parts,source(l))));
+    const item=line(l,catalog);
+    requireDemo(integer(l.price,1000000,1)&&labels.some((_,n)=>l.name===productName(source(item),n))&&list(l.options,24)&&
+      l.options.length===item.extras.length&&l.options.every((opt,k)=>same(opt,{name:pantry[item.extras[k]].name,price:opt.price})&&integer(opt.price,100000))&&
       l.unit===l.price+l.options.reduce((sum,opt)=>sum+opt.price,0));
   }
-  const totals=breakdown(o.lines,o.fee,o.code);
+  if(Object.hasOwn(o,'promotion'))requireDemo(validPromo(o.promotion)&&o.code===o.promotion.code&&eligiblePromo(o.promotion,o.gross,o.created)&&o.discount>0);
+  const totals=breakdown(o.lines,o.fee,o.code,o.promotion);
   requireDemo(Object.keys(totals).every(k=>o[k]===totals[k]));
   requireDemo(list(o.history,6)&&o.history.length&&o.history[0].status===statuses[0]&&o.history[0].at===o.created);
   for(const step of o.history){
@@ -148,23 +176,62 @@ function verifyOrder(o,i){
   }
   const replay={mode:o.mode,status:statuses[0],history:[o.history[0]],driver:null};
   for(const step of o.history.slice(1))transition(replay,step.status,step.at,o.driver);
-  requireDemo(replay.status===o.status&&replay.driver===o.driver);
+  const assigned=drivers.includes(o.driver)&&o.mode==='delivery'&&o.history.some(h=>h.status===statuses[3]);
+  requireDemo(replay.status===o.status&&(replay.driver===o.driver||assigned));
 }
 export function verify(state){
-  fields(state,'version epoch revision created cart cartId orders products extras customers addresses drivers coupons settings finance');
-  fields(state.settings,'fee opens closes');
-  requireDemo(state?.version===1&&validId(state.epoch)&&validId(state.cartId)&&integer(state.revision,1e9)&&
-    integer(state.created,Date.now()+60000,1)&&list(state.products,products.length)&&state.products.length===products.length&&
-    list(state.orders,limit)&&state.orders.length>=158&&list(state.finance,limit));
-  for(const [i,p] of state.products.entries()){
-    requireDemo(integer(p.price,1000000,1)&&typeof p.available==='boolean'&&
-      same(p,{...products[i],price:p.price,available:p.available}));
+  if(!Object.hasOwn(state,'groups'))state.groups=defaultGroups();
+  fields(state,'groups version epoch revision created cart cartId orders products extras customers addresses drivers coupons settings finance');
+  if(!Object.hasOwn(state.settings,'eta')&&!Object.hasOwn(state.settings,'team')){
+    state.settings.eta=30;state.settings.team=roster();
   }
-  for(const [key,original] of Object.entries({customers,addresses,coupons,drivers,extras}))requireDemo(same(state[key],original));
+  fields(state.settings,'fee opens closes eta team');
+  requireDemo(state?.version===1&&validId(state.epoch)&&validId(state.cartId)&&integer(state.revision,1e9)&&
+    integer(state.created,Date.now()+60000,1)&&list(state.products,100)&&state.products.length>=products.length&&
+    list(state.orders,limit)&&state.orders.length>=158&&list(state.finance,limit));
+  checkMenu(state);
+  requireDemo(list(state.coupons,codes.length)&&state.coupons.length>=4&&state.coupons.every(validPromo)&&
+    new Set(state.coupons.map(p=>p.code)).size===state.coupons.length&&coupons.every(c=>state.coupons.some(p=>p.code===c.code)));
+  for(const [key,original] of Object.entries({customers,addresses,drivers}))requireDemo(same(state[key],original));
   const s=state.settings;
+  requireDemo(integer(s.eta,120,10)&&list(s.team,staff.length)&&s.team.length===staff.length&&s.team.every(n=>integer(n,shifts.length-1)));
   requireDemo(integer(s.fee,100000)&&integer(s.opens,23)&&integer(s.closes,24,s.opens+1));
-  requireDemo(same(cartLines(state.cart),state.cart));
-  state.orders.forEach(verifyOrder);
+  requireDemo(same(cartLines(state.cart,state.products),state.cart));
+  state.orders.forEach((o,i)=>verifyOrder(o,i,state.products));
   requireDemo(new Set(state.orders.map(o=>o.id)).size===state.orders.length&&same(state.finance,finance(state.orders)));
   return state;
+}
+
+function validParts(parts,base){
+  return unique(parts,ingredients(base))&&parts.length>0;
+}
+function checkMenu(s){
+  requireDemo(list(s.groups,groups.length)&&s.groups.length>=6);
+  const ids=s.groups.map(g=>g[0]);
+  requireDemo(new Set(ids).size===ids.length);
+  for(const [i,g] of s.groups.entries()){
+    const def=groups.find(v=>v[0]===g[0]);
+    requireDemo(def&&list(g,4)&&g.length===4&&def[1].includes(g[1])&&g[2]===def[2]&&typeof g[3]==='boolean');
+  }
+  requireDemo(defaultGroups().every(g=>ids.includes(g[0])));
+  requireDemo(Object.keys(extras).every(k=>Object.hasOwn(s.extras,k))&&Object.getPrototypeOf(s.extras)===Object.prototype);
+  for(const [k,e] of Object.entries(s.extras)){
+    requireDemo(Object.hasOwn(pantry,k)&&e.name===pantry[k].name&&integer(e.price,100000)&&
+      (same(e,{name:e.name,price:e.price})||typeof e.active==='boolean'&&same(e,{name:e.name,price:e.price,active:e.active})));
+  }
+  requireDemo(new Set(s.products.map(p=>p.id)).size===s.products.length);
+  for(const [i,p] of s.products.entries()){
+    const base=source(p);
+    requireDemo(base&&integer(p.price,1000000,1)&&typeof p.available==='boolean'&&ids.includes(p.category));
+    requireDemo(i<products.length?p.id===products[i].id:typeof p.id==='string'&&/^\w[\w-]*--[0-9a-f]{32}$/.test(p.id)&&p.id===base.id+'--'+p.id.slice(-32));
+    const expected={...base,price:p.price,available:p.available};
+    if(Object.hasOwn(p,'photo')){
+      requireDemo(getProduct(p.photo)&&integer(p.label,labels.length-1)&&unique(p.choices,Object.keys(s.extras))&&
+        (p.parts===null||validParts(p.parts,base)));
+      Object.assign(expected,{id:p.id,photo:p.photo,label:p.label,name:productName(base,p.label),
+        choices:p.choices,parts:p.parts,category:p.category});
+      if(i>=products.length)delete expected.code;
+    }else requireDemo(i<products.length);
+    requireDemo(same(p,expected));
+  }
 }

@@ -520,7 +520,8 @@ dialog[open]{animation:sheet-in .28s cubic-bezier(.16,.73,.35,1)}
 .demo-confirm .primary{min-height:46px}
 .note-options{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
 .note-options summary{font-weight:700;cursor:pointer;min-height:40px}
-.demo-footer button:last-child{color:var(--muted)}
+.demo-footer button[data-action="remove-demo"]{color:var(--muted)}
+.demo-footer a{display:inline-flex;align-items:center;min-height:44px;scroll-margin-bottom:calc(154px + var(--safe-bottom))}
 button:disabled{cursor:not-allowed;opacity:.58}
 @media(max-width:375px){
   .order-form{padding-inline:14px}
@@ -536,3 +537,12 @@ button:disabled{cursor:not-allowed;opacity:.58}
   .demo-footer button{scroll-margin-bottom:calc(154px + var(--safe-bottom))}
 }
 
+
+/* Mantém a área de toque estável na confirmação. */
+dialog .primary:hover{transform:none}
+
+.tracking{padding:0;margin:10px 0 20px;border-left:2px solid var(--orange)}
+.receipt .tracking li{display:flex;justify-content:space-between;gap:10px;padding:5px 12px;color:var(--muted)}
+.receipt .tracking li:last-child{color:var(--accent);font-weight:700}
+
+#service-eta{font-weight:inherit}

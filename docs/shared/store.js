@@ -1,12 +1,12 @@
-import {namespace,profiles,id,initial,verify,DemoError,requireDemo,line,makeOrder,
+import {drivers,statuses,namespace,profiles,id,initial,verify,DemoError,requireDemo,line,makeOrder,
         transition,finance} from './model.js';
-import {getProduct} from '../catalog.js';
+import {source,productName,pantry,groups,sellable} from '../catalog.js';
 
 const names={favorites:'favorites',pulse:'signal',profile:'profile',page:'page'};
 const key=k=>namespace+':'+names[k];
 const pages=['inicio','menu','favorites','orders'];
 const message='Não foi possível salvar. Confira o espaço do navegador e tente novamente.';
-const conflict='A demonstração mudou em outra aba. Revise a sacola antes de continuar.';
+const conflict='A demonstração mudou em outra aba. Reabra esta tela para revisar os dados.';
 const issues=new Set();
 const subscribers=new Set();
 let db,channel,state,temporary=false,removed=false,locked=false;
@@ -39,14 +39,14 @@ function readFavorites(){
   if(raw===false)return favorites;
   if(!raw)return [];
   try{
-    const a=raw.length<=2000?JSON.parse(raw):null;
-    if(Array.isArray(a)&&a.length<=61&&a.every(k=>getProduct(k)))return [...new Set(a)];
+    const a=raw.length<=8000?JSON.parse(raw):null;
+    if(Array.isArray(a)&&a.length<=100&&a.every(k=>state.products.some(p=>p.id===k)))return [...new Set(a)];
   }catch{}
   issue('Não foi possível recuperar os favoritos.');
   return [];
 }
 export function toggleFavorite(product){
-  requireDemo(getProduct(product));
+  requireDemo(state.products.some(p=>p.id===product));
   const saved=readFavorites();
   favorites=saved.includes(product)?saved.filter(p=>p!==product):[...saved,product];
   if(!storage('favorites',JSON.stringify(favorites)))issue('Favoritos temporários nesta aba.');
@@ -203,8 +203,8 @@ function mutate(kind,expected,fn){
 }
 export function addItem(item,expected=version()){
   return mutate('cart',expected,s=>{
-    const l=line(item);
-    requireDemo(s.products.find(p=>p.id===l.id).available,'Este produto está indisponível.');
+    const l=line(item,s.products,s.extras);
+    requireDemo(sellable(s,s.products.find(p=>p.id===l.id)),'Este produto está indisponível.');
     const match=s.cart.find(v=>v.id===l.id&&v.extras.join()===l.extras.join()&&v.notes.join()===l.notes.join());
     if(match&&match.qty+l.qty<=20)match.qty+=l.qty;
     else{requireDemo(s.cart.length<40,'Sua sacola já tem 40 itens diferentes.');s.cart.push(l)}
@@ -240,13 +240,13 @@ export function updateProduct(productId,price,available,expected=version()){
   return mutate('catalog',expected,s=>{
     const p=s.products.find(p=>p.id===productId);
     requireDemo(p&&Number.isSafeInteger(price)&&price>=1&&price<=1000000&&typeof available==='boolean');
-    p.price=price;p.available=available;
+    p.price=price;p.available=available;s.cartId=id();
   });
 }
 export function updateSettings(fee,opens,closes,expected=version()){
   return mutate('settings',expected,s=>{
     requireDemo([fee,opens,closes].every(Number.isSafeInteger)&&fee>=0&&fee<=100000&&opens>=0&&opens<closes&&closes<=24);
-    s.settings={fee,opens,closes};
+    Object.assign(s.settings,{fee,opens,closes});s.cartId=id();
   });
 }
 export function restore(kind,confirmed){
@@ -263,5 +263,63 @@ export function restore(kind,confirmed){
     notify(kind);
     if(!temporary)publish(kind);
     return !temporary&&issues.size===0;
+  });
+}
+
+export function assign(orderId,driver,expected=version()){
+  return mutate('orders',expected,s=>{
+    const o=s.orders.find(x=>x.id===orderId);
+    requireDemo(o?.mode==='delivery'&&o.status===statuses[3]&&(driver===null||drivers.includes(driver)));
+    o.driver=driver;
+  });
+}
+
+export function editMenu(kind,d,expected=version()){
+  return mutate('catalog',expected,s=>{
+    if(kind==='product'){
+      const current=s.products.find(p=>p.id===d.key);
+      requireDemo(current);
+      const base=source(current);
+      const p=d.create?{...base,id:base.id+'--'+id()}:current;
+      if(d.create){
+        requireDemo(s.products.length<100,'Limite de 100 produtos atingido.');
+        delete p.code;s.products.push(p);
+      }
+      requireDemo(d.parts===null||d.parts?.length,'Mantenha pelo menos um ingrediente.');
+      const name=productName(base,d.label);
+      requireDemo(!s.products.some(x=>x!==p&&x.name===name&&(d.create||p.name!==name)),'Escolha outra variação de nome.');
+      Object.assign(p,{price:d.price,available:d.active,category:d.category,name,photo:d.photo,label:d.label,
+        choices:d.choices,parts:d.parts});
+    }else if(kind==='extra'){
+      requireDemo(Object.hasOwn(pantry,d.key));
+      s.extras[d.key]={name:pantry[d.key].name,price:d.price,active:d.active};
+    }else if(kind==='group'){
+      const g=groups.find(g=>g[0]===d.key);
+      requireDemo(g&&g[1].includes(d.name));
+      s.groups=s.groups.filter(v=>v[0]!==d.key);
+      s.groups.splice(d.position,0,[d.key,d.name,g[2],d.active]);
+    }else requireDemo(false);
+    s.cartId=id();
+  });
+}
+
+export function offer(promo,expected=version()){
+  return mutate('catalog',expected,s=>{
+    const i=s.coupons.findIndex(p=>p.code===promo.code);
+    requireDemo(promo.end>promo.start,'A data final deve ser igual ou posterior à inicial.');
+    if(i<0)s.coupons.push(promo);
+    else s.coupons[i]=promo;
+    s.cartId=id();
+  });
+}
+
+export function configure(patch,expected=version()){
+  return mutate('settings',expected,s=>{
+    if(patch.team)s.settings.team=patch.team;
+    else{
+      const {fee,opens,closes,eta}=patch;
+      requireDemo(opens<closes,'O fechamento deve ser depois da abertura.');
+      Object.assign(s.settings,{fee,opens,closes,eta});s.cartId=id();
+    }
   });
 }

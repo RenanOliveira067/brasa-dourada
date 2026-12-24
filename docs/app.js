@@ -1,16 +1,16 @@
 import {animateBurger} from './hero.js';
-import {categories,extras,money,optionsFor,unitPrice as price,subtotal as sum} from './catalog.js';
-import {DemoError,customers,addresses,payments,observations,indicators} from './shared/model.js';
+import {discountLabel,source,sellable,choices,describe,categories as originalCategories,money,unitPrice as price,subtotal as sum} from './catalog.js';
+import {quote,DemoError,customers,addresses,payments,observations,indicators} from './shared/model.js';
 import * as store from './shared/store.js';
 import {icon,mark} from './icons.js';
 
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fold=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-let data,products=[],deliveryFee=0,cart=[],favorites=[],category='all',query='',current='',draft=null,busy=false;
+let categories=originalCategories,extras,data,products=[],deliveryFee=0,cart=[],favorites=[],category='all',query='',current='',draft=null,busy=false;
 const getProduct=id=>products.find(p=>p.id===id);
-const unitPrice=l=>price(l,products);
-const subtotal=items=>sum(items,products);
+const unitPrice=l=>price(l,products,extras);
+const subtotal=items=>sum(items,products,extras);
 const dialog=$('#dialog'), sheet=$('#sheet');
 const button=(action,label,cls='secondary')=>`<button class="${cls}" data-action="${action}">${label}</button>`;
 const closeButton='<button class="close" data-action="close" aria-label="Fechar">'+icon('x')+'</button>';
@@ -40,7 +40,8 @@ function syncNav(){
 function service(){
   const hour=Number(new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Cuiaba',hour:'2-digit',hourCycle:'h23'}).format(new Date()));
   if(!data)return;
-  const {opens,closes}=data.settings;
+  const {opens,closes,eta}=data.settings;
+  $('#service-eta').textContent=eta+'–'+(eta+15)+' min';
   const open=hour>=opens&&hour<closes;
   $('#open-state').textContent=open?'Aberto agora':hour<opens?'Abre às '+opens+'h':'Fechado agora';
   $('.service').classList.toggle('open',open);
@@ -49,7 +50,7 @@ function serviceSheet(){
   openSheet(headline('Funcionamento')+`<div class="sheet-body service-info">
     <p class="muted">Horários e prazos de demonstração para o portfólio.</p>
     <div>${icon('clock')}<span>Todos os dias<b>Das ${data.settings.opens}h às ${data.settings.closes}h · Cuiabá</b></span></div>
-    <div>${icon('truck')}<span>Entrega em 30–45 min<b>Taxa de ${money(deliveryFee)}</b></span></div>
+    <div>${icon('truck')}<span>Entrega em ${data.settings.eta}–${data.settings.eta+15} min<b>Taxa de ${money(deliveryFee)}</b></span></div>
     <div>${icon('shop')}<span>Retirada no balcão<b>Grátis</b></span></div>
     <div>${icon('bag')}<span>Pedido mínimo<b>Sem valor mínimo</b></span></div>
     </div>`);
@@ -64,10 +65,10 @@ function card(p){
   const code=p.code?`<span class="menu-code">${p.code}</span>`:'';
   const ribbon=popular?`<span class="selling">${icon('flame',15)}Mais pedido</span>`:'';
   const gift=p.contents?`<span class="surprise">${icon('combo',16)}${p.servings===1?'Individual':p.servings+' lanches'}</span>`:'';
-  const text=p.contents?p.contents.join(' · '):p.description;
+  const text=p.contents&&!p.parts?p.contents.join(' · '):describe(p);
   return `<article class="card ${p.contents?'offer-card':'menu-card'}">
     <button class="pic" data-action="product" data-id="${p.id}" aria-label="Ver ${esc(p.name)}">
-      <img src="./assets/${p.id}.webp" width="506" height="335" alt="${esc(p.name)}" loading="lazy" decoding="async">
+      <img src="./assets/${p.photo||p.id}.webp" width="506" height="335" alt="${esc(p.name)}" loading="lazy" decoding="async">
     </button>
     <button class="heart" data-action="favorite" data-id="${p.id}" aria-label="${fav?'Remover dos':'Adicionar aos'} favoritos: ${esc(p.name)}" aria-pressed="${fav}">${icon('heart',18)}</button>
     <div class="card-copy">
@@ -98,6 +99,7 @@ const sections = [
   ['drink','Bebidas','cup']
 ];
 function sectionFor(p){
+  if(p.category!==source(p).category)return p.category==='combo'?'promo':p.category;
   if(p.contents)return 'promo';
   if(!p.code&&p.category!=='drink')return 'original';
   return p.category;
@@ -112,7 +114,7 @@ function matchesMenu(p){
     return p.code===number || (number==='28'&&p.code?.startsWith('28'));
   }
   const keywords={dog:'hot dog cachorro quente',burger:'hamburgueres lanches',mix:'porções combos',combo:'combos promocionais'};
-  const haystack=fold([p.name,p.description,p.tag,keywords[p.category],categories.find(c=>c[0]===p.category)?.[1]].join(' ')).replace(/[-–]/g,' ');
+  const haystack=fold([p.name,describe(p),p.tag,keywords[p.category],categories.find(c=>c[0]===p.category)?.[1]].join(' ')).replace(/[-–]/g,' ');
   if(words[0]==='x' && words.length>1){
     return haystack.includes('x '+words[1]) && words.slice(2).every(word=>haystack.includes(word));
   }
@@ -145,7 +147,7 @@ function drawGrid(){
       ?empty('heart','Seus favoritos ficam aqui','Toque no coração de um item para salvá-lo.','home','Explorar cardápio')
       :empty('search','Nenhum item encontrado','Experimente outro nome, número ou categoria.','reset','Limpar filtros');
   }else{
-    const groups=sections.map(s=>renderSection(s,result.filter(p=>sectionFor(p)===s[0])));
+    const groups=[...sections,...categories.filter(c=>!['all','combo'].includes(c[0])&&!sections.some(s=>s[0]===c[0]))].map(s=>renderSection(s,result.filter(p=>sectionFor(p)===s[0])));
     if(current==='inicio' && category==='all' && !query.trim() && bestSellers.length){
       groups.splice(1,0,renderSection(['ranking','Mais pedidos','flame'],bestSellers.map(getProduct)));
     }
@@ -200,13 +202,17 @@ function render(){
   if(oldPage&&motionOK())$('#menu-section').animate([{opacity:.45,transform:'translateY(8px)'},{opacity:1,transform:'translateY(0)'}],{duration:230});
 }
 const receiptView=()=>{
+ const expanded=new Set([...document.querySelectorAll('.receipt details[open]')].map(el=>el.dataset.order));
  const orders=data.orders.filter(o=>!o.seed).reverse();
  $('#menu-section').innerHTML='<div class="section-head"><h2>Meus pedidos<span class="heading-mark">.</span></h2></div><div class="orders-grid" aria-live="polite"></div>';
- $('.orders-grid').innerHTML=orders.length?orders.map(receipt).join(''):empty('receipt','Seu primeiro pedido começa aqui','Escolha um item no cardápio para montar sua sacola.','home','Ver cardápio');
+ $('.orders-grid').innerHTML=orders.length?orders.map(o=>receipt(o,expanded.has(o.id))).join(''):empty('receipt','Seu primeiro pedido começa aqui','Escolha um item no cardápio para montar sua sacola.','home','Ver cardápio');
 };
 function receive(next,saved,kind,remote){
  const previous=data;
- data=next;products=next.products;deliveryFee=next.settings.fee;
+ data=next;extras=next.extras;
+ categories=[originalCategories[0],...next.groups.filter(g=>g[3])];
+ if(!categories.some(c=>c[0]===category)){category='all';groupSize=0}
+ products=next.products.map(p=>({...p,available:sellable(next,p)}));deliveryFee=next.settings.fee;
  cart=next.cart;favorites=saved;
  if(kind==='init'){
    bestSellers=indicators(data).ranking;
@@ -218,6 +224,7 @@ function receive(next,saved,kind,remote){
    else document.querySelectorAll('.heart').forEach(el=>markFavorite(el));
    return;
  }
+ const previousTop=bestSellers.join();
  bestSellers=indicators(data).ranking;
  const reset=['remove','reset'].includes(kind);
  if(reset){
@@ -227,11 +234,12 @@ function receive(next,saved,kind,remote){
  }else if(remote&&dialog.open){
    if(previous.cartId!==data.cartId||kind==='catalog'||kind==='settings'){
      dialog.close();draft=null;toast('A loja foi atualizada em outra aba. Revise a sacola.');
-   }
+   }else if(draft)draft.version=store.version();
  }
  service();syncNav();
  if(current==='orders')receiptView();
- else if(kind!=='cart')drawGrid();
+ else if(reset||kind==='catalog'||JSON.stringify(previous.groups)!==JSON.stringify(data.groups))drawMenu();
+ else if(previousTop!==bestSellers.join()||JSON.stringify(previous.products)!==JSON.stringify(data.products))drawGrid();
 }
 function markFavorite(el){
  const p=getProduct(el.dataset.id);
@@ -268,8 +276,9 @@ async function perform(task){
    }else toast(message);
  }finally{busy=false}
 }
-function receipt(o){
- return `<article class="receipt"><details><summary><span><strong>Pedido nº ${esc(o.number)}</strong><small>${new Date(o.created).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'})} · ${o.mode==='delivery'?'Entrega':'Retirada'}</small></span><span><b>${money(o.total)}</b><small class="status">${esc(o.status)}</small></span></summary><div><ul>${o.lines.map(l=>`<li>${l.qty} × ${esc(l.name)} · ${money(l.unit*l.qty)}${l.options?.length?`<small>${esc(l.options.map(v=>v.name).join(', '))}</small>`:''}${l.notes.length?`<small>${esc(l.notes.join(', '))}</small>`:''}</li>`).join('')}</ul><div class="summary-row"><span>${o.mode==='delivery'?'Taxa de entrega':'Retirada'}</span><span>${money(o.fee)}</span></div><div class="summary-row"><span>Pagamento simulado</span><b>${esc(o.payment)}</b></div></div></details></article>`;
+function receipt(o,open){
+ return `<article class="receipt"><details data-order="${o.id}" ${open?'open':''}><summary><span><strong>Pedido nº ${esc(o.number)}</strong><small>${new Date(o.created).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'})} · ${o.mode==='delivery'?'Entrega':'Retirada'}</small></span><span><b>${money(o.total)}</b><small class="status">${esc(o.status)}</small></span></summary><div><ol class="tracking">${o.history.map(h=>`<li>${esc(h.status)} <time>${new Date(h.at).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}</time></li>`).join('')}</ol>
+ ${o.driver?'<p>'+esc(o.driver)+'</p>':''}<ul>${o.lines.map(l=>`<li>${l.qty} × ${esc(l.name)} · ${money(l.unit*l.qty)}${l.options?.length?`<small>${esc(l.options.map(v=>v.name).join(', '))}</small>`:''}${l.notes.length?`<small>${esc(l.notes.join(', '))}</small>`:''}</li>`).join('')}</ul>${o.code?`<div class="summary-row"><span>${o.code}</span><b>− ${money(o.discount)}</b></div>`:''}<div class="summary-row"><span>${o.mode==='delivery'?'Taxa de entrega':'Retirada'}</span><span>${money(o.fee)}</span></div><div class="summary-row"><span>Pagamento simulado</span><b>${esc(o.payment)}</b></div></div></details></article>`;
 }
 function stepper(qty,kind,idx=''){return `<div class="stepper"><button data-action="${kind}-minus" data-id="${idx}" aria-label="${kind==='cart'&&qty===1?'Remover item':'Diminuir quantidade'}" ${kind==='draft'&&qty===1?'disabled':''}>${icon(kind==='cart'&&qty===1?'bin':'minus',16)}</button><b>${qty}</b><button data-action="${kind}-plus" data-id="${idx}" aria-label="Aumentar quantidade" ${qty>=20?'disabled':''}>${icon('plus',16)}</button></div>`}
 function draftFoot(){return `${stepper(draft.qty,'draft')}<button class="primary" data-action="add">Adicionar · ${money(unitPrice(draft)*draft.qty)}</button>`}
@@ -277,15 +286,15 @@ function productSheet(id){
   const p=getProduct(id);
   if(!p?.available){toast('Produto indisponível no momento.');return}
   draft={id,qty:1,extras:[],notes:[],version:store.version()};
-  const opts=optionsFor(p);
-  const contents=p.contents?`<ul class="contents">${p.contents.map(s=>`<li>${icon('check',17)}${esc(s)}</li>`).join('')}<li>${icon('gift',17)}Surpresinha inclusa</li></ul>`:`<p class="description">${esc(p.description)}</p>`;
+  const opts=choices(p,extras);
+  const contents=p.contents&&!p.parts?`<ul class="contents">${p.contents.map(s=>`<li>${icon('check',17)}${esc(s)}</li>`).join('')}<li>${icon('gift',17)}Surpresinha inclusa</li></ul>`:`<p class="description">${esc(describe(p))}</p>`;
   const options=opts.map(k=>`<label class="opt"><input type="checkbox" name="extra" value="${k}">${extras[k].name}<small>+ ${money(extras[k].price)}</small></label>`).join('');
   const additional=opts.length?`<details class="extra-list" ${opts.length<=4?'open':''}>
       <summary>Adicionais <small id="extra-count">Opcionais</small></summary>
       ${p.contents?'<p>Os adicionais são cobrados uma vez por combo. Indique o lanche nas observações.</p>':''}
       ${options}
     </details>`:'';
-  openSheet(`<div class="detail-pic"><img src="./assets/${id}.webp" alt="${esc(p.name)}">${closeButton}</div>
+  openSheet(`<div class="detail-pic"><img src="./assets/${p.photo||p.id}.webp" alt="${esc(p.name)}">${closeButton}</div>
     <div class="detail-body">
       <div class="detail-title"><h2 id="sheet-title">${p.code?`<span class="menu-code">${p.code}</span>`:''}${esc(p.name)}</h2><span class="price">${money(p.price)}</span></div>
       ${contents}${additional}
@@ -296,7 +305,7 @@ function productSheet(id){
 }
 
 function showCart(){
- openSheet(headline('Sua sacola')+(cart.length?`<div class="sheet-body">${cart.map((l,i)=>`<div class="cart-row"><img src="./assets/${l.id}.webp" alt=""><div><h3>${esc(getProduct(l.id).name)}${getProduct(l.id).available?'':' · Indisponível'}</h3><small>${esc(l.extras.map(k=>extras[k].name).join(', '))}</small><small>${esc(l.notes.join(', '))}</small>${stepper(l.qty,'cart',i)}</div><b>${money(unitPrice(l)*l.qty)}</b></div>`).join('')}<div class="summary-row total"><span>Subtotal</span><span>${money(subtotal(cart))}</span></div></div><div class="sheet-foot">${button('checkout','Continuar pedido','primary')}</div>`:empty('bag','Sua sacola está vazia','Escolha um hambúrguer ou um acompanhamento.','home','Ver cardápio')));
+ openSheet(headline('Sua sacola')+(cart.length?`<div class="sheet-body">${cart.map((l,i)=>`<div class="cart-row"><img src="./assets/${getProduct(l.id).photo||l.id}.webp" alt=""><div><h3>${esc(getProduct(l.id).name)}${getProduct(l.id).available&&!l.extras.some(k=>!choices(getProduct(l.id),extras).includes(k))?'':' · Indisponível'}</h3><small>${esc(l.extras.map(k=>extras[k].name).join(', '))}</small><small>${esc(l.notes.join(', '))}</small>${stepper(l.qty,'cart',i)}</div><b>${money(unitPrice(l)*l.qty)}</b></div>`).join('')}<div class="summary-row total"><span>Subtotal</span><span>${money(subtotal(cart))}</span></div></div><div class="sheet-foot">${button('checkout','Continuar pedido','primary')}</div>`:empty('bag','Sua sacola está vazia','Escolha um hambúrguer ou um acompanhamento.','home','Ver cardápio')));
 }
 function addItem(){
  if(!draft)return;
@@ -310,15 +319,15 @@ function addItem(){
 function options(values){return values.map(v=>`<option>${esc(v)}</option>`).join('')}
 function checkout(){
  if(!cart.length)return;
- if(cart.some(l=>!getProduct(l.id).available)){
-   const msg='Retire os itens indisponíveis da sacola.';
+ if(cart.some(l=>!getProduct(l.id).available||l.extras.some(k=>!choices(getProduct(l.id),extras).includes(k)))){
+   const msg='Remova os itens ou adicionais indisponíveis e revise a sacola.';
    if(!sheet.querySelector('[role=alert]')){
      const alert=document.createElement('p');alert.className='demo-notice';alert.setAttribute('role','alert');
      alert.textContent=msg;sheet.querySelector('.sheet-body').prepend(alert);
    }
    dialog.scrollTop=0;return;
  }
- const expected=store.version(),cartId=data.cartId;
+ const cartId=data.cartId;
  openSheet(headline('Finalizar pedido')+`<form class="order-form" id="checkout" autocomplete="off">
  <p class="demo-notice">Ambiente demonstrativo. Todos os pedidos, pagamentos e dados de clientes são fictícios. Nenhuma compra real será realizada.</p>
  <fieldset><legend>Como deseja receber?</legend><div class="seg">
@@ -331,6 +340,8 @@ function checkout(){
  <select id="demo-place" class="form-field" autocomplete="off"><option value="">Escolha um destino</option>${options(addresses)}</select></div>
  <label class="field-label" for="demo-pay">Pagamento simulado</label>
  <select id="demo-pay" class="form-field" autocomplete="off">${options(payments)}</select>
+ <label class="field-label" for="coupon">Cupom demonstrativo</label>
+ <select class="form-field" id="coupon" autocomplete="off"></select>
  <div id="totals"></div><p class="error" id="form-error" role="alert"></p>
  <button type="submit" class="primary">Confirmar pedido fictício</button>
  <button type="button" data-action="cart" class="link-btn">Voltar à sacola</button></form>`);
@@ -342,9 +353,9 @@ function checkout(){
      const submit=form.querySelector('[type=submit]');
      submit.disabled=true;
      const mode=form.elements.mode.value;
-     const details={mode,customer:$('#demo-person').value,address:mode==='delivery'?$('#demo-place').value:null,payment:$('#demo-pay').value};
+     const details={mode,code:$('#coupon').value||null,customer:$('#demo-person').value,address:mode==='delivery'?$('#demo-place').value:null,payment:$('#demo-pay').value};
      try{
-       const o=await store.checkout(details,expected,cartId);
+       const o=await store.checkout(details,store.version(),cartId);
        openSheet(headline('Pedido simulado')+`<div class="empty"><span class="success-icon">${icon('check',34)}</span>
        <h3>Pedido nº ${o.number}</h3><p>Pedido realizado com sucesso na demonstração. Nenhum pedido real foi enviado.</p>
        <p>${o.mode==='delivery'?'Entrega':'Retirada na loja'} · ${money(o.total)}<br>Pagamento simulado · ${esc(o.payment)}</p>
@@ -356,16 +367,24 @@ function checkout(){
 function updateTotals(){
  const delivery=$('#checkout').elements.mode.value==='delivery';
  $('#address-block').hidden=!delivery;$('#demo-place').required=delivery;
- const sub=subtotal(cart),fee=delivery?deliveryFee:0;
+ const coupon=$('#coupon'),previous=coupon.value;
+ coupon.innerHTML='<option value="">Sem cupom</option>'+data.coupons.map(p=>{
+   try{quote(data,cart,delivery,p.code)}catch{return ''}
+   return `<option value="${p.code}">${p.code} · ${discountLabel(p)}</option>`;
+ }).join('');
+ if([...coupon.options].some(o=>o.value===previous))coupon.value=previous;
+ const {gross:sub,fee,discount,total}=quote(data,cart,delivery,coupon.value||null);
+
  $('#totals').innerHTML=`<div class="summary-row"><span>Subtotal</span><b>${money(sub)}</b></div>
  <div class="summary-row"><span>${delivery?'Taxa de entrega':'Retirada'}</span><b>${fee?money(fee):'Grátis'}</b></div>
- <div class="summary-row total"><span>Total</span><span>${money(sub+fee)}</span></div>`;
+ ${discount?`<div class="summary-row"><span>Desconto</span><b>− ${money(discount)}</b></div>`:''}
+ <div class="summary-row total"><span>Total</span><span>${money(total)}</span></div>`;
 }
 document.addEventListener('input',e=>{if(e.target.id==='search'){query=e.target.value.slice(0,80);drawGrid()}});
 document.addEventListener('change',e=>{if(e.target.name==='extra'){draft.extras=[...sheet.querySelectorAll('[name=extra]:checked')].map(el=>el.value);
  const chosen=draft.extras.length;
  $('#extra-count').textContent=chosen?(chosen===1?'1 selecionado':chosen+' selecionados'):'Opcionais';
- $('.sheet-foot').innerHTML=draftFoot()}if(e.target.name==='mode')updateTotals()});
+ $('.sheet-foot').innerHTML=draftFoot()}if(e.target.name==='mode'||e.target.id==='coupon')updateTotals()});
 dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
 dialog.addEventListener('click',e=>{if(e.target===dialog&&!busy){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close()}});
 document.addEventListener('click',e=>{
