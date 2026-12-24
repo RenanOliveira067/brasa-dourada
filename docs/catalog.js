@@ -130,8 +130,8 @@ export const deliveryFee = 600;
 export const money = cents => (cents/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 export const getProduct = id => products.find(p=>p.id===id);
 
-export function unitPrice(line){
-  return getProduct(line.id).price + line.extras.reduce((sum,id)=>sum+extras[id].price,0);
+export function unitPrice(line,catalog=products){
+  return catalog.find(p=>p.id===line.id).price + line.extras.reduce((sum,id)=>sum+extras[id].price,0);
 }
-export const subtotal = lines => lines.reduce((sum,line)=>sum+unitPrice(line)*line.qty,0);
+export const subtotal = (lines,catalog=products) => lines.reduce((sum,line)=>sum+unitPrice(line,catalog)*line.qty,0);
 
